@@ -1,0 +1,8 @@
+=== Day 2: Grid sweep ===
+Dataset: N=10095, D=13634
+Iterations per run: 20000, seed: 42
+
+grid=15x15  QE=87.409  TE=0.0159  purity=0.6473  occ=1.00  time=666.1s
+grid=20x20  QE=87.696  TE=0.0099  purity=0.6386  occ=0.97  time=1070.5s
+grid=25x25  QE=88.207  TE=0.0095  purity=0.6585  occ=0.94  time=1588.7s
+grid=30x30  QE=87.392  TE=0.0077  purity=0.6600  occ=0.87  time=2262.2s

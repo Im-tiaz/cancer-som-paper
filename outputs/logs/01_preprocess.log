@@ -1,0 +1,51 @@
+=== Day 1: Preprocessing ===
+Input: /home/imtiaz/cancer-som-paper/data/tcga_expression.csv
+File size: 2.48 GB
+
+Loading CSV (this takes a few minutes on a 2.5 GB file) ...
+Loaded shape: (10095, 13635)  in 32.1s
+First col: 'Unnamed: 0', last col: 'ZZZ3'
+
+Unique cancer types: 19
+Class distribution (sorted by count):
+      squamous:  1507
+        breast:  1153
+        kidney:   974
+         brain:   696
+    colorectal:   659
+          lung:   599
+       thyroid:   553
+        uterus:   530
+      prostate:   525
+      melanoma:   512
+         liver:   455
+       stomach:   433
+         ovary:   357
+       sarcoma:   320
+       adrenal:   256
+      leukemia:   199
+      pancreas:   151
+        testes:   110
+        thymus:   106
+         TOTAL: 10095
+
+Number of genes: 13634
+Feature matrix shape: (10095, 13634)  dtype=float32
+
+--- Sanity checks ---
+Overall: mean=-2.3323, std=2.0498, min=-9.210, max=8.423
+NaN count: 0, Inf count: 0
+
+Per-gene mean stats:  median=-2.4007, abs-max=6.9845
+Per-gene std stats:   median=0.7905, min=0.4288, max=4.8276
+=> Standardization status unclear. Inspect manually.
+
+Constant (zero-variance) genes: 0
+
+--- Saving binary files ---
+  X.npy             shape=(10095, 13634)  size=0.55 GB
+  y_labels.npy      shape=(10095,)
+  gene_names.npy    n_genes=13634
+  sample_ids.npy    shape=(10095,)
+
+Total time: 33.6s

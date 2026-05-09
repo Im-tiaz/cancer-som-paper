@@ -1,0 +1,78 @@
+# Large data files (regenerable from raw CSV via 01_preprocess.py)
+data/X.npy
+data/y_labels.npy
+data/gene_names.npy
+data/sample_ids.npy
+data/*.csv
+
+# SOM weight files (large, regenerable; keep only one for the operating point)
+outputs/models/*.npy
+
+# Python
+__pycache__/
+*.py[cod]
+*$py.class
+*.so
+.Python
+build/
+develop-eggs/
+dist/
+downloads/
+eggs/
+.eggs/
+lib/
+lib64/
+parts/
+sdist/
+var/
+wheels/
+*.egg-info/
+.installed.cfg
+*.egg
+MANIFEST
+
+# Virtual envs
+venv/
+env/
+ENV/
+.venv/
+.env/
+
+# Jupyter
+.ipynb_checkpoints/
+*.ipynb
+
+# IDE / editor
+.vscode/
+.idea/
+*.swp
+*.swo
+*~
+.DS_Store
+
+# OS
+Thumbs.db
+desktop.ini
+
+# Logs (keep the structure but ignore the actual log content if it's noisy)
+# (Optional — remove the line below if you want to commit logs as evidence)
+# outputs/logs/*.log
+
+# Latex build artifacts (Overleaf handles these; keep your .tex and .bib only)
+paper/*.aux
+paper/*.bbl
+paper/*.blg
+paper/*.fdb_latexmk
+paper/*.fls
+paper/*.log
+paper/*.out
+paper/*.synctex.gz
+paper/*.toc
+paper/*.pdf
+
+# Mac
+.DS_Store
+
+# Linux
+*.bak
+*.tmp

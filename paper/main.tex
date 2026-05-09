@@ -1,0 +1,1115 @@
+% =====================================================================
+% Quantifying the Stability-Interpretability Trade-Off Between
+% K-Means and Self-Organizing Maps for Unsupervised Cancer Subtype
+% Discovery from RNA Expression
+%
+% Target journal: AI for Engineering
+% Status: Draft v2 - honest framing after stability run
+%         (K-means more stable on aggregate; SOM better at minority classes
+%          and provides interpretability K-means cannot)
+% =====================================================================
+
+\documentclass[11pt,a4paper]{article}
+
+\usepackage[utf8]{inputenc}
+\usepackage[T1]{fontenc}
+\usepackage{lmodern}
+\usepackage{microtype}
+\usepackage[margin=1in]{geometry}
+\usepackage{graphicx}
+\usepackage{amsmath, amssymb}
+\usepackage{booktabs}
+\usepackage{tabularx}
+\usepackage{caption}
+\usepackage{subcaption}
+\usepackage{hyperref}
+\usepackage{xcolor}
+\usepackage{authblk}
+\usepackage{float}
+
+\hypersetup{
+  colorlinks=true,
+  linkcolor=blue!50!black,
+  citecolor=green!40!black,
+  urlcolor=blue!60!black,
+}
+
+\newcommand{\todo}[1]{\textcolor{red}{\textbf{[TODO: #1]}}}
+\newcommand{\note}[1]{\textcolor{blue}{[note: #1]}}
+
+\title{Quantifying the Stability--Interpretability Trade-Off Between K-Means and Self-Organizing Maps for Unsupervised Cancer Subtype Discovery from RNA Expression}
+
+\author[1]{Imtiaz Ahmed}
+\author[1]{Hamdy Soliman}
+\affil[1]{Department of Computer Science and Engineering, New Mexico Institute of Mining and Technology, NM-87801, USA}
+\affil[ ]{\texttt{imtiaz.ahmed@student.nmt.edu} \quad \texttt{Hamdy.Soliman@nmt.edu}}
+
+\date{\today}
+
+\begin{document}
+\maketitle
+
+% =====================================================================
+\begin{abstract}
+Unsupervised analysis of high-dimensional, imbalanced engineering data
+typically faces two competing demands: \emph{partition stability} (the
+same input should yield similar groupings under different random
+initializations) and \emph{interpretability} (the user should be able
+to inspect, audit, and reason about the resulting structure). Existing
+work tends to emphasize one or the other; few studies quantify the
+trade-off directly on a real, imbalanced dataset. We address this gap
+through a head-to-head comparison of K-means (centroid-based, $k=20$)
+and Self-Organizing Maps (SOM, topology-preserving, $20\times20$
+lattice) under a multi-seed stability protocol, applied to a
+TCGA-derived RNA expression compendium of $10{,}095$ samples spanning
+19 cancer types and $13{,}634$ genes. With 25 random initializations
+per method and pairwise stability quantified via Normalized Mutual
+Information (NMI) and Adjusted Rand Index (ARI) on
+$\binom{25}{2}=300$ pairs, K-means achieves substantially higher
+within-method partition stability than SOM
+(NMI $0.782\pm0.036$ vs.\ $0.625\pm0.010$;
+ARI $0.643\pm0.071$ vs.\ $0.296\pm0.057$),
+driven primarily by partition granularity ($k=20$ vs.\ $400$ SOM nodes).
+A per-cancer analysis reveals that this aggregate-stability advantage
+is concentrated on majority and moderately-sized classes: K-means
+achieves higher effective coverage (capture rate $\times$ dominant-cluster
+purity) on 10 of 19 cancers, SOM on 7, with 2 ties.
+\textbf{However, the stability profiles invert for the smallest
+classes:} K-means produces zero pancreas-dominant clusters across
+all 25 runs, and exhibits very high run-to-run variance for Sarcoma,
+Ovary, Thymus, and Testes (capture-rate std 0.27--0.34)---sometimes
+finding the class, sometimes not. SOM produces lower but
+\emph{consistent} coverage of these minority classes (std 0.10--0.24).
+Consensus K-means---the standard remedy for K-means
+instability---improves aggregate stability further (NMI vs.\ truth
+$0.649$ vs.\ $0.620$ for single-run K-means) but \emph{eliminates}
+minority-class coverage that single runs occasionally provided
+(Testes, Thymus, Ovary drop to zero), demonstrating that the
+density-bias mechanism is preserved across initializations and
+cannot be averaged away.
+SOM additionally exposes \emph{gradient-organized} cancers (Kidney,
+Uterus) that flat partitions cannot represent. We frame these
+findings as a quantified, methodology-level trade-off between two
+forms of stability: K-means delivers aggregate partition stability
+on majority structure, while SOM delivers per-class coverage
+consistency on minority structure. We release the full pipeline,
+all 50 trained artifacts, and per-run metrics. The framework
+is general and applies beyond transcriptomics to any high-dimensional
+unsupervised problem with class imbalance and a need for
+interpretability.
+
+\noindent\textbf{Keywords:} explainable AI; self-organizing maps; clustering stability; class imbalance; cancer subtypes; transcriptomics; reproducibility
+\end{abstract}
+
+% =====================================================================
+\section{Introduction}
+% =====================================================================
+
+Modern engineering increasingly relies on unsupervised machine
+learning to extract structure from high-dimensional, noisy, imbalanced
+datasets where ground truth is partial, imperfect, or unavailable.
+Examples span fault clustering in industrial systems, condition
+monitoring in manufacturing, remote-sensing land-cover analysis, and
+biological subtype discovery from omics data. Two demands recur across
+these domains: \emph{partition stability}---the requirement that
+re-running the analysis with a different random seed should produce
+the same groupings---and \emph{interpretability}---the requirement
+that an engineer or domain expert can inspect, audit, and reason about
+the result. These two demands are often in tension. Stability favors
+algorithms with few cluster prototypes and tight, well-separated
+decisions (e.g., K-means). Interpretability favors algorithms that
+preserve the geometry of the input space and expose neighborhood
+relationships among samples (e.g., topology-preserving methods such as
+Self-Organizing Maps).
+
+This paper addresses the trade-off directly. We perform a head-to-head
+multi-seed comparison of K-means and SOM on a single, realistic,
+imbalanced dataset---a TCGA-derived RNA expression compendium of
+$10{,}095$ samples spanning 19 cancer types---and quantify the
+resulting stability and interpretability properties. Our goal is not
+to declare a winner but to characterize when each method is
+appropriate.
+
+\subsection{Background and Prior Work in this Project}
+\label{sec:part1-recap}
+
+In our prior work~\cite{Ahmed_Soliman_part1}, we applied K-means with
+recursive sub-clustering to the same TCGA dataset, achieving roughly
+$84\%$ alignment with recorded cancer-type labels and observing
+candidate subtype-like sub-clusters in Brain and Kidney. Two
+limitations of that study motivated the present work:
+
+\begin{enumerate}
+    \item \textbf{Stochastic instability was not quantified.} Per-cancer
+    purity and recursive refinement outcomes varied across runs without
+    an explicit reproducibility analysis.
+    \item \textbf{Flat partitions cannot represent neighborhood structure.}
+    K-means produces partitions where ``cluster 5'' and ``cluster 6'' are
+    arbitrarily numbered---there is no notion of cluster proximity. This
+    structurally precludes detecting gradient-organized variation within
+    a cancer type or between related cancers.
+\end{enumerate}
+
+The present work directly addresses both, using the \emph{same dataset
+and the same preprocessing} but adding (i) a 25-seed stability
+evaluation protocol applied to both methods and (ii) a topology-
+preserving SOM as a second method whose interpretability properties we
+explicitly compare to K-means.
+
+\subsection{Contributions}
+\label{sec:contributions}
+
+We make four engineering-level contributions:
+
+\begin{description}
+    \item[C1.] A reproducible, modular pipeline for unsupervised
+    structure discovery on imbalanced high-dimensional data, including
+    standardization, grid-size operating-point selection, multi-seed
+    training, and metric aggregation. All hyperparameters are logged and
+    all intermediate artifacts (50 trained models, per-run metrics,
+    pairwise stability tables) are released.
+
+    \item[C2.] A direct head-to-head stability comparison of K-means
+    and SOM under matched conditions. We quantify pairwise within-method
+    stability (NMI, ARI) on 300 paired runs and agreement with recorded
+    labels on 25 paired runs per method. The result---K-means is
+    substantially more stable on aggregate---is an honest quantification
+    that prior single-run studies could not provide.
+
+    \item[C3.] A per-cancer characterization that reveals the inverse
+    trade-off in stability profiles. Although K-means wins on aggregate
+    NMI/ARI and on effective coverage for 10 of 19 cancers, K-means
+    exhibits very high run-to-run variance on the smallest classes
+    (capture-rate std 0.27--0.34 for Sarcoma, Ovary, Thymus, Testes;
+    zero coverage of Pancreas across all 25 runs). SOM produces lower
+    but \emph{consistent} coverage on these same classes (std
+    0.10--0.24). We introduce an \emph{effective coverage} metric
+    (capture rate $\times$ dominant-cluster purity) that combines what
+    each method captures with how cleanly it captures it.
+
+    \item[C4.] An interpretability-oriented visualization suite
+    combining U-Matrices, hit maps, dominant-label maps, per-node
+    purity maps, and per-cancer density and purity overlays.
+    Topology-preserving visualizations expose two qualitatively
+    different kinds of transcriptomic organization---tight clusters
+    (Brain) and gradient manifolds (Kidney, Uterus)---that flat
+    partitions cannot resolve.
+\end{description}
+
+\subsection{Scope and Non-Goals}
+
+We deliberately limit scope to the unsupervised structure-and-
+trade-off question. We do \emph{not} claim discovery of new biological
+cancer subtypes, do \emph{not} perform external cohort validation, and
+do \emph{not} integrate multi-omics or clinical outcome data. These
+are necessary follow-ups (Section~\ref{sec:future}) but lie outside
+the methodological focus of this paper.
+
+% =====================================================================
+\section{Related Work}
+\label{sec:related}
+% =====================================================================
+
+\subsection{Cancer Subtype Discovery from Expression Data}
+
+\cite{Wang_2009} established RNA sequencing as a standard tool for
+high-resolution transcriptomic profiling. The Cancer Genome
+Atlas~\cite{Tomczak_2015} made compendia of thousands of tumor
+expression profiles publicly available. Both supervised and
+unsupervised approaches have been applied: deep neural
+networks~\cite{Ahn_2018, Lyu_2018} when labels are trusted, and
+K-means~\cite{Kodinariya_2013}, hierarchical clustering, NMF, and
+consensus-clustering frameworks~\cite{Monti_2003} for exploratory
+discovery. A recurring observation across these studies is that
+subtype calls are often \emph{not stable across cohorts, methods, or
+random seeds}~\cite{Liu_2014, Guo_2018}, motivating frameworks that
+quantify rather than ignore reproducibility.
+
+\subsection{Self-Organizing Maps for High-Dimensional Data}
+
+The Self-Organizing Map~\cite{Kohonen_1990} is an unsupervised neural
+network that maps high-dimensional input vectors to a low-dimensional
+(typically 2D) lattice while preserving local neighborhood
+relationships. Standard diagnostics include the U-Matrix (Unified
+Distance Matrix)~\cite{Ultsch_2003} showing inter-node distances, hit
+maps showing sample density, and component planes showing per-feature
+distributions across the lattice. SOMs have been applied to gene
+expression~\cite{Loeffler-Wirth_2011, Tamayo_1999}, climate
+analysis~\cite{Gibson_2017}, and biomedical
+diagnostics~\cite{Kebalepile_2021}. Two practical concerns are
+documented: (i) the map size must balance granularity against node
+occupancy~\cite{Ultsch_2017}, and (ii) rectangular topologies exhibit
+a \emph{border effect} where edge nodes absorb outliers because they
+have fewer competing neighbors.
+
+\subsection{Clustering Stability and Reproducibility}
+
+Clustering stability has been recognized for two decades as a
+necessary criterion for trustworthy unsupervised
+analysis~\cite{Lange_2004, BenHur_2002}. Common quantification
+metrics include NMI~\cite{Strehl_2002} and the Adjusted Rand
+Index~\cite{Hubert_Arabie_1985}. Consensus
+clustering~\cite{Monti_2003} aggregates multiple runs into
+co-assignment matrices, and bootstrap stability has been applied in
+medical phenotyping~\cite{Castaldi_2017}. Despite this body of work,
+many recent cancer-subtyping pipelines report only single-run results
+and do not include explicit pairwise stability evaluation against an
+alternative clustering method---one of the gaps this paper addresses.
+
+\subsection{Class Imbalance in Unsupervised Learning}
+
+Class imbalance is well-studied in supervised learning but receives
+less attention in unsupervised settings. Centroid-based methods such
+as K-means are known to allocate cluster centers preferentially to
+high-density regions, which can leave minority classes
+unrepresented. Topology-preserving methods
+allocate prototypes more uniformly across the lattice, which has been
+suggested to mitigate minority-class neglect~\cite{Vesanto_Alhoniemi_2000},
+but quantitative head-to-head comparisons on imbalanced real data
+remain rare. Our per-cancer analysis (Section~\ref{sec:results-tradeoff})
+contributes such a comparison.
+
+\subsection{Explainable AI in Engineering and Biomedicine}
+
+Explainability is now a recognized desideratum for AI applied to
+engineering and biomedical domains~\cite{Tjoa_2021, Holzinger_2019}.
+For unsupervised methods, explainability comprises both algorithmic
+transparency (the procedure must be auditable) and \emph{visual}
+interpretability of the resulting structure (the user must be able to
+see and understand the partition). SOMs naturally support the second
+requirement through their 2D lattice. Combining SOM visualization
+with explicit stability quantification yields an exploratory framework
+that is reproducible \emph{and} inspectable.
+
+% =====================================================================
+\section{Materials and Methods}
+\label{sec:methods}
+% =====================================================================
+
+\subsection{Dataset}
+\label{sec:dataset}
+
+We use the same TCGA-derived transcriptomic compendium employed in our
+prior work~\cite{Ahmed_Soliman_part1}: $10{,}095$ RNA expression
+samples across 19 primary cancer types, with $13{,}634$ gene
+expression features per sample. Class composition is heavily
+imbalanced (Squamous $n=1507$; Thymus $n=106$; full distribution in
+Table~\ref{tab:class-dist}). Each sample is identified by a string of
+the form \texttt{<cancer\_type>.<n>} (e.g., \texttt{brain.391}); the
+cancer-type prefix serves as the recorded label for evaluation only
+and is not used during clustering. The $\sim$14$\times$ class size
+imbalance (1507 vs.\ 106) is representative of typical engineering
+datasets and motivates the per-cancer analysis in
+Section~\ref{sec:results-tradeoff}.
+
+\begin{table}[H]
+\centering
+\caption{Class distribution of the TCGA-derived compendium ($N=10{,}095$),
+sorted by class size.}
+\label{tab:class-dist}
+\small
+\begin{tabular}{lr lr lr}
+\toprule
+Cancer & $n$ & Cancer & $n$ & Cancer & $n$ \\
+\midrule
+Squamous   & 1507 & Lung      & 599 & Adrenal  & 256 \\
+Breast     & 1153 & Thyroid   & 553 & Leukemia & 199 \\
+Kidney     & 974  & Uterus    & 530 & Pancreas & 151 \\
+Brain      & 696  & Prostate  & 525 & Testes   & 110 \\
+Colorectal & 659  & Melanoma  & 512 & Thymus   & 106 \\
+Liver      & 455  & Stomach   & 433 & & \\
+Ovary      & 357  & Sarcoma   & 320 & & \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\subsection{Preprocessing}
+
+The dataset as distributed contained log-scale expression values
+(approximate range $-9.2$ to $+8.4$; per-gene std median $0.79$, max
+$4.83$), indicating a log-transformation but not full per-gene
+standardization. We applied per-gene z-scoring (\texttt{StandardScaler}
+from scikit-learn) so that all genes contribute on a comparable scale
+to Euclidean-distance-based methods. After standardization, per-gene
+mean $\approx 0$ and std $= 1$. No additional dimensionality reduction
+or gene filtering was applied; the full $13{,}634$-gene representation
+is used as input to all clustering methods.
+
+\subsection{Self-Organizing Map Configuration}
+\label{sec:som-config}
+
+We use the MiniSom implementation~\cite{Vettigli_minisom} of the
+standard Kohonen SOM~\cite{Kohonen_1990}. The map consists of a 2D
+lattice of nodes, each carrying a prototype vector in input space.
+During training, each input vector is assigned to its Best Matching
+Unit (BMU)---the node whose prototype is closest under Euclidean
+distance---and prototypes of the BMU and its lattice neighbors are
+updated toward the input. The neighborhood is Gaussian with width
+that decays during training; the learning rate similarly decays.
+
+\paragraph{Selected operating point.} We performed a grid-size sweep at
+$15\times15$, $20\times20$, $25\times25$, and $30\times30$
+(Section~\ref{sec:results-gridsweep}). All sizes produced similar
+quantization error (87.4--88.2) and topographic error
+(0.008--0.016), with weighted label purity of 0.65--0.66. The
+$20\times20$ lattice was selected because it balances 97\% node
+occupancy against tractable training time for multi-seed analysis.
+
+\paragraph{Hyperparameters.} Lattice $20\times20$ (400 nodes);
+rectangular topology; Euclidean distance; Gaussian neighborhood with
+initial $\sigma = 10$ and exponential decay; learning rate $0.5$;
+20{,}000 training iterations per run; PCA-based weight initialization.
+Settings are fixed across all 25 stability replicates; only the random
+seed varies (seeds 1000--1024).
+
+\subsection{K-Means Baseline}
+\label{sec:km-config}
+
+We use scikit-learn \texttt{KMeans} with $k=20$ (matching the value
+used in Part~1), \texttt{n\_init=1}, \texttt{max\_iter=300}, with
+\texttt{random\_state} set to the seed. We deliberately use
+\texttt{n\_init=1} rather than scikit-learn's default to expose the
+per-seed stochasticity that K-means actually exhibits at deployment,
+providing a fair comparison to SOM whose stability is also measured at
+the per-seed level. Seeds 1000--1024 are reused.
+
+\subsection{Consensus K-Means Baseline}
+\label{sec:cons-km-config}
+
+To address the standard reviewer concern that single-run K-means is an
+unfair baseline---the published remedy for K-means instability is
+consensus clustering~\cite{Monti_2003}---we additionally evaluate
+\emph{consensus K-means}. We aggregate the 25 K-means assignments
+(produced by the protocol of Section~\ref{sec:km-config}) into an
+$N \times N$ co-assignment matrix where entry $(i,j)$ counts the number
+of runs in which samples $i$ and $j$ were placed in the same cluster.
+The corresponding distance matrix $1 - C/n_{\text{runs}}$ is then
+clustered via average-linkage agglomerative clustering at $k=20$ to
+yield a single deterministic consensus partition. This consensus
+partition is included alongside per-run K-means and SOM in all
+per-cancer analyses (Section~\ref{sec:results-tradeoff}).
+
+\subsection{Stability Evaluation Protocol}
+\label{sec:stability-protocol}
+
+\paragraph{Multi-seed training.} For each of the two methods we train
+25 independent replicates. Each replicate produces a per-sample
+cluster assignment vector of length $N=10{,}095$. SOM assignments are
+flat node indices in $[0, 399]$; K-means assignments are integers in
+$[0, 19]$.
+
+\paragraph{Pairwise within-method stability.} We compute NMI and ARI
+between every pair of replicates of the same method, yielding
+$\binom{25}{2}=300$ pairwise comparisons per method. Mean and standard
+deviation across these 300 pairs are reported as the headline
+stability statistic.
+
+\paragraph{Agreement with recorded labels.} For each replicate we
+compute NMI and ARI between assignments and the recorded cancer-type
+labels (treated as integer-encoded), summarizing as mean $\pm$ std
+across 25 replicates per method.
+
+\paragraph{Note on partition granularity.} The two methods produce
+partitions with different numbers of clusters by design: SOM yields up
+to 400 nodes, K-means yields exactly 20. NMI and ARI are sensitive to
+this granularity gap: even partitions that agree well on coarse
+structure can show lower NMI when one is finer-grained. We report
+this asymmetry honestly: aggregate stability metrics favor coarser
+partitions, while finer-grained partitions can carry information that
+the coarser metric does not. The per-cancer analysis
+(Section~\ref{sec:results-tradeoff}) is essential to interpret the
+aggregate numbers in context.
+
+\paragraph{Quality metrics for SOM.} For each SOM replicate we record
+quantization error (mean Euclidean distance from each sample to its
+BMU prototype), topographic error (fraction of samples whose 1st and
+2nd BMUs are non-adjacent on the lattice), training time, and BMU
+computation time. Topographic error is estimated on a random
+$5{,}000$-sample subset per replicate.
+
+\subsection{Per-Cancer Trade-Off Metrics}
+\label{sec:percancer-metrics}
+
+For each cancer $c$ and each replicate $r$ of method $M$, we compute:
+\begin{itemize}
+    \item \textbf{Capture rate} $\rho_M^{(r)}(c)$: fraction of the
+    $n_c$ class samples that fall in clusters or nodes where $c$ is
+    the dominant (modal) label.
+    \item \textbf{Mean dominant-cluster purity} $\pi_M^{(r)}(c)$:
+    average of the per-cluster purity values across $c$-dominant
+    clusters or nodes.
+\end{itemize}
+We aggregate as mean $\pm$ std across the 25 replicates per method.
+We additionally define an \emph{effective coverage}
+$E_M(c) = \overline{\rho_M(c)} \cdot \overline{\pi_M(c)}$ that
+combines what fraction of the class a method captures with how
+cleanly it captures it. Effective coverage is bounded in $[0, 1]$ and
+penalizes both over-merging (capturing many class samples in
+heterogeneous clusters) and under-coverage (missing the class
+entirely). Note that K-means produces $\pi_M^{(r)}(c) = \mathrm{NaN}$
+when no cluster is $c$-dominant in run $r$; in such runs
+$\rho_M^{(r)}(c) = 0$ and that cancer contributes 0 to the effective
+coverage average for that run.
+
+\subsection{Software, Reproducibility, and Hardware}
+
+Python~3.10 (Miniconda); NumPy~2.2, pandas~2.3, scikit-learn~1.7,
+MiniSom, Matplotlib~3.10. Hardware: a multi-core CPU workstation; SOM
+training and BMU computation are CPU-only and use multi-threaded
+BLAS. Each SOM replicate trained in $1253\pm18$~seconds
+(20.9~minutes); K-means in $9.4\pm1.7$~seconds. Total stability run
+wall time approximately 8.7~hours. The complete pipeline---preprocessing,
+grid sweep, stability runs, case studies---comprises seven self-contained
+Python scripts. Random seeds, hyperparameters, and assignment vectors
+are saved as \texttt{.npy} files; the pipeline supports resumption
+from any partially completed state. All scripts, configuration, and
+outputs are released at \todo{insert GitHub URL}.
+
+% =====================================================================
+\section{Results}
+\label{sec:results}
+% =====================================================================
+
+\subsection{Operating-Point Selection: Grid-Size Sweep}
+\label{sec:results-gridsweep}
+
+Across the four grid sizes (Figure~\ref{fig:umatrix-grids}),
+quantization error (QE) was nearly flat (87.39--88.21), reflecting
+the intrinsic noise floor of the $13{,}634$-dimensional representation.
+Topographic error (TE) decreased monotonically with grid size
+(0.0159 at $15\times15$ to 0.0077 at $30\times30$), confirming
+improved topology preservation with more nodes. Weighted per-node
+label purity was approximately constant (0.647--0.660). Two factors
+distinguished the configurations: at $30\times30$, 13\% of lattice
+nodes received zero samples (over-fragmentation), while
+$15\times15$ offered limited resolution for 19 cancer types. The
+$20\times20$ configuration (400 nodes, 97\% occupancy, $\sim$18-min
+training, TE $\approx 1.0\%$) provided the best balance and was
+selected for all subsequent analyses (Table~\ref{tab:grid-sweep}).
+
+\begin{figure}[H]
+\centering
+\begin{subfigure}{0.45\textwidth}\includegraphics[width=\linewidth]{figures/umatrix_grid15.pdf}\caption{$15\times15$}\end{subfigure}\hfill
+\begin{subfigure}{0.45\textwidth}\includegraphics[width=\linewidth]{figures/umatrix_grid20.pdf}\caption{$20\times20$ (selected)}\end{subfigure}
+
+\vspace{0.5em}
+
+\begin{subfigure}{0.45\textwidth}\includegraphics[width=\linewidth]{figures/umatrix_grid25.pdf}\caption{$25\times25$}\end{subfigure}\hfill
+\begin{subfigure}{0.45\textwidth}\includegraphics[width=\linewidth]{figures/umatrix_grid30.pdf}\caption{$30\times30$}\end{subfigure}
+\caption{U-Matrix visualizations across the grid-size sweep. Darker cells indicate larger average distances to lattice neighbors (potential boundaries between groups); lighter cells indicate locally homogeneous regions. The $20\times20$ configuration was selected as operating point.}
+\label{fig:umatrix-grids}
+\end{figure}
+
+\begin{table}[H]
+\centering
+\caption{Grid-size sweep quality metrics. QE = quantization error;
+TE = topographic error; Occupancy = fraction of nodes with $\ge 1$
+sample mapped.}
+\label{tab:grid-sweep}
+\small
+\begin{tabular}{cccccc}
+\toprule
+Grid & \# nodes & QE & TE & Weighted purity & Occupancy \\
+\midrule
+$15\times15$ & 225 & 87.41 & 0.0159 & 0.647 & 1.00 \\
+$20\times20$ & 400 & 87.70 & 0.0099 & 0.639 & 0.97 \\
+$25\times25$ & 625 & 88.21 & 0.0095 & 0.659 & 0.94 \\
+$30\times30$ & 900 & 87.39 & 0.0077 & 0.660 & 0.87 \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\subsection{Aggregate Stability: K-Means Outperforms SOM}
+\label{sec:results-stability}
+
+Both methods exhibit non-trivial run-to-run variability, but the
+magnitude differs substantially. K-means achieves higher pairwise
+within-method stability than SOM on both metrics
+(Table~\ref{tab:stability-summary},
+Figure~\ref{fig:stability-boxplot}):
+
+\begin{itemize}
+    \item \textbf{K-means:} NMI $0.782\pm0.036$, ARI $0.643\pm0.071$ (300 pairs).
+    \item \textbf{SOM:} NMI $0.625\pm0.010$, ARI $0.296\pm0.057$ (300 pairs).
+\end{itemize}
+
+The same ordering holds for agreement with recorded labels
+(Figure~\ref{fig:vs-truth-boxplot}):
+\begin{itemize}
+    \item \textbf{K-means:} NMI vs.\ truth $0.620\pm0.010$, ARI vs.\ truth $0.429\pm0.016$.
+    \item \textbf{SOM:} NMI vs.\ truth $0.434\pm0.015$, ARI vs.\ truth $0.124\pm0.024$.
+\end{itemize}
+
+All four pairwise differences (within-method NMI, within-method ARI,
+NMI vs.\ truth, ARI vs.\ truth) are statistically significant at
+$p < 10^{-9}$ under a two-sided Mann--Whitney $U$ test, with
+non-overlapping distributions ($U = 0$ in every case). Cohen's $d$
+effect sizes range from $5.4$ to $15.2$---an order of magnitude beyond
+the conventional ``very large'' threshold ($d > 1.2$)---reflecting
+both tight per-method standard deviations and substantial mean gaps.
+The aggregate-stability difference is therefore not a borderline
+finding.
+
+\begin{table}[H]
+\centering
+\caption{Pairwise within-method stability and agreement with recorded
+labels, mean $\pm$ std. Pairwise stability uses
+$\binom{25}{2}=300$ comparisons per method; ground-truth agreement
+uses 25 replicates per method. K-means values are higher on every
+aggregate metric.}
+\label{tab:stability-summary}
+\small
+\begin{tabular}{lcccc}
+\toprule
+& \multicolumn{2}{c}{Pairwise within-method} & \multicolumn{2}{c}{vs.\ recorded labels} \\
+\cmidrule(lr){2-3}\cmidrule(lr){4-5}
+Method & NMI & ARI & NMI & ARI \\
+\midrule
+SOM ($20\times20$) & $0.625\pm0.010$ & $0.296\pm0.057$ & $0.434\pm0.015$ & $0.124\pm0.024$ \\
+K-means ($k=20$)   & $\mathbf{0.782\pm0.036}$ & $\mathbf{0.643\pm0.071}$ & $\mathbf{0.620\pm0.010}$ & $\mathbf{0.429\pm0.016}$ \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\begin{figure}[H]
+\centering
+\includegraphics[width=0.85\textwidth]{figures/stability_boxplot.pdf}
+\caption{Pairwise within-method stability distributions over 300 pairs
+per method. K-means has higher and tighter NMI and ARI distributions
+than SOM. Diamonds indicate means.}
+\label{fig:stability-boxplot}
+\end{figure}
+
+\begin{figure}[H]
+\centering
+\includegraphics[width=0.85\textwidth]{figures/vs_truth_boxplot.pdf}
+\caption{Per-replicate agreement with recorded cancer-type labels (25
+runs per method). K-means achieves higher NMI and ARI against ground
+truth than SOM at the aggregate level.}
+\label{fig:vs-truth-boxplot}
+\end{figure}
+
+\paragraph{Why K-means appears more stable.} A 20-cluster K-means
+partition has $20! \cdot \mathrm{(arrangements)}$ ways to disagree
+with another 20-cluster partition; a 400-node SOM partition has
+orders of magnitude more. NMI and ARI both penalize disagreement at
+the assignment level, and a small initialization shift in SOM that
+moves a sample from node $(i, j)$ to neighboring node $(i, j+1)$ is
+counted as a disagreement even though the topological distance is
+minimal. K-means' coarser partition is fundamentally more robust to
+small perturbations because there are fewer ways to disagree. This
+does \emph{not} mean K-means is recovering more meaningful structure;
+it means partition granularity inflates the stability gap. The
+per-cancer analysis in the next section reveals what the aggregate
+metrics conceal.
+
+\subsection{Per-Cancer Trade-Off: Different Stability Profiles by Class Size}
+\label{sec:results-tradeoff}
+
+The per-cancer breakdown
+(Table~\ref{tab:per-cancer-tradeoff}, Figure~\ref{fig:per-cancer-tradeoff})
+shows that the aggregate stability picture is incomplete. Using
+effective coverage $E_M(c) = \overline{\rho_M(c)} \cdot \overline{\pi_M(c)}$,
+K-means achieves the higher value on 10 of the 19 cancers, SOM on 7,
+with 2 ties (Squamous and Lung, where the two methods are within
+$\pm 0.02$). K-means' wins concentrate on majority classes (Squamous,
+Breast, Brain, Colorectal) and on moderately-sized classes with
+distinctive expression profiles (Liver, Thyroid, Prostate, Melanoma,
+Adrenal, Leukemia). These are cancers for which a small number of
+well-placed centroids suffice to capture the bulk of the class with
+high purity.
+
+For the smallest classes, the ordering and stability profile change
+qualitatively. The most striking case is \textbf{Pancreas} ($n=151$):
+across all 25 K-means runs, \emph{no run produced any pancreas-dominant
+cluster} (capture rate $0.000\pm0.000$, effective coverage $0$). SOM
+produced pancreas-dominant nodes in every run with capture rate
+$0.134\pm0.097$ and effective coverage $0.054$. While modest in
+absolute terms, this is the difference between a method that surfaces
+pancreas at all and one that does not.
+
+A second qualitative pattern appears for several minority classes:
+K-means captures them \emph{sometimes}, with very high run-to-run
+variance, while SOM captures them \emph{less} on average but
+\emph{consistently}:
+
+\begin{itemize}
+    \item \textbf{Ovary} ($n=357$): SOM capture $0.557\pm0.174$ vs.\ K-means $0.161\pm0.300$. K-means' standard deviation of $0.300$ on a mean of $0.161$ indicates that capture rates ranged from near-zero to substantial across the 25 runs---the class is sometimes found, sometimes absorbed.
+    \item \textbf{Sarcoma} ($n=320$): SOM $0.343\pm0.141$ vs.\ K-means $0.164\pm0.298$.
+    \item \textbf{Thymus} ($n=106$): SOM $0.330\pm0.242$ vs.\ K-means $0.117\pm0.271$.
+    \item \textbf{Testes} ($n=110$): SOM $0.210\pm0.194$ vs.\ K-means $0.147\pm0.338$.
+\end{itemize}
+
+The K-means standard deviations of 0.27--0.34 on these classes are
+qualitatively different from the std of 0.04--0.10 on majority
+classes. They reflect a real instability: depending on initialization,
+K-means may or may not allocate a centroid that becomes minority-
+dominant. The aggregate within-method NMI/ARI numbers
+(Table~\ref{tab:stability-summary}) do not surface this minority-class
+instability because minorities contribute little to the overall
+sample-level agreement.
+
+This is the central refinement to the aggregate-stability picture:
+\textbf{K-means provides higher partition stability on aggregate
+sample-level metrics, but exhibits substantial per-class instability
+on minority classes that SOM does not.} The two methods deliver
+different forms of stability: K-means is stable in the
+\emph{whole-partition} sense; SOM is stable in the
+\emph{per-class coverage} sense. Which form is more useful depends on
+whether the engineering task asks ``do the same samples fall together?''
+(K-means) or ``does each class get visible representation?'' (SOM).
+
+\paragraph{Consensus K-means does not rescue minority coverage.}
+A natural reviewer concern is that single-run K-means is an unfair
+baseline, since consensus clustering~\cite{Monti_2003} is the
+published remedy for K-means instability. We tested this directly
+(Section~\ref{sec:cons-km-config}). Consensus K-means is the most
+\emph{aggregately} stable method we evaluated: NMI vs.\ truth
+$0.649$, ARI vs.\ truth $0.475$---higher than both single-run K-means
+and SOM. Yet consensus K-means \emph{further reduces} minority-class
+coverage relative to single-run K-means
+(Figure~\ref{fig:per-cancer-three-method}, Table~\ref{tab:per-cancer-tradeoff}):
+Testes, Thymus, and Ovary all drop from non-zero (highly variable)
+single-run effective coverage to \emph{zero} consensus effective
+coverage. The mechanism is that consensus averaging amplifies
+cluster decisions stable across runs and dampens decisions that are
+not; for minorities that single-run K-means captured only
+intermittently, consensus removes the intermittent capture entirely.
+Pancreas remains at zero across all K-means variants; only SOM
+produces consistent non-zero coverage. This is a strong outcome for
+the trade-off framing: the standard fix for K-means' aggregate
+instability sharpens the inequity in minority representation rather
+than resolving it. SOM is not merely an alternative to single-run
+K-means; it is qualitatively different from any K-means variant on
+the minority-coverage axis.
+
+\begin{table}[H]
+\centering
+\caption{Per-cancer effective coverage ($E = \overline{\rho} \cdot \overline{\pi}$,
+capture $\times$ purity) across three methods. SOM and single-run
+K-means values aggregate over 25 runs; consensus K-means is a single
+deterministic partition built from those 25 K-means runs.
+\textbf{Bold} marks the highest of the three. Sorted by class size
+(largest at top). Note minority-class behavior at the bottom of the
+table: SOM is the only method with non-zero coverage for Pancreas,
+Testes, and Thymus.}
+\label{tab:per-cancer-tradeoff}
+\small
+\begin{tabular}{|l|r| c|c|c|}
+\toprule
+& & \multicolumn{3}{c}{Effective coverage} \\
+\cmidrule(lr){3-5}
+Cancer & $n$ & SOM & K-means single-run & K-means consensus \\
+\midrule
+Squamous   & 1507 & 0.567 & \textbf{0.578} & 0.561 \\
+Breast     & 1153 & 0.395 & \textbf{0.596} & 0.456 \\
+Kidney     & 974  & 0.477 & 0.530 & \textbf{0.624} \\
+Brain      & 696  & 0.772 & 0.811 & \textbf{0.967} \\
+Colorectal & 659  & 0.417 & \textbf{0.625} & 0.622 \\
+Lung       & 599  & 0.214 & 0.198 & \textbf{0.270} \\
+Thyroid    & 553  & 0.447 & 0.682 & \textbf{0.709} \\
+Uterus     & 530  & \textbf{0.231} & 0.165 & 0.201 \\
+Prostate   & 525  & 0.396 & 0.778 & \textbf{0.819} \\
+Melanoma   & 512  & 0.321 & \textbf{0.630} & 0.594 \\
+Liver      & 455  & 0.426 & 0.737 & \textbf{0.789} \\
+Stomach    & 433  & \textbf{0.186} & 0.137 & 0.146 \\
+Ovary      & 357  & \textbf{0.290} & 0.067 & 0.000 \\
+Sarcoma    & 320  & 0.199 & 0.084 & \textbf{0.582} \\
+Adrenal    & 256  & 0.303 & 0.440 & \textbf{0.673} \\
+Leukemia   & 199  & 0.402 & 0.759 & \textbf{0.759} \\
+Pancreas   & 151  & \textbf{0.054} & 0.000 & 0.000 \\
+Testes     & 110  & \textbf{0.114} & 0.088 & 0.000 \\
+Thymus     & 106  & \textbf{0.166} & 0.060 & 0.000 \\
+\midrule
+\multicolumn{2}{l}{Wins (highest of three)} & 7 & 6 & 8 \\
+\multicolumn{5}{l}{\emph{Note: ties between K-means single-run and consensus on Leukemia (0.759).}} \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\begin{figure}[H]
+\centering
+\includegraphics[width=\textwidth]{figures/per_cancer_three_method.pdf}
+\caption{Per-cancer comparison across three methods, sorted by class
+size (largest left). \textbf{Top panel:} capture rate (mean $\pm$ std
+across 25 runs for SOM and single-run K-means; deterministic for
+consensus K-means). \textbf{Bottom panel:} effective coverage
+(capture $\times$ purity). Consensus K-means achieves the highest
+effective coverage on majority and moderately-sized classes but
+\emph{eliminates} minority-class coverage that single-run K-means
+intermittently provided (Testes, Thymus, Ovary drop to zero). SOM
+is the only method with consistent non-zero coverage of the smallest
+classes (Pancreas, Testes, Thymus).}
+\label{fig:per-cancer-three-method}
+\end{figure}
+
+% Original 2-method per-cancer figure can be retained as a supplementary
+% reference if needed; we lead with the 3-method version above.
+
+\paragraph{Note on dominant-cluster purity.} Several K-means entries
+show very high mean purity (e.g., Leukemia $1.000\pm0.000$, Adrenal
+$0.969\pm0.077$). When K-means produces a class-dominant cluster, it
+tends to be tight. But high purity must be weighted against capture
+rate---a method capturing $0$\% of pancreas with undefined purity is
+not preferable to a method capturing $13$\% with purity $0.40$. The
+effective coverage metric combines both into a single bounded
+quantity for fair comparison.
+
+\subsection{Global Topology of the Operating-Point SOM}
+\label{sec:results-global}
+
+The dominant-label map (Figure~\ref{fig:global-views}b) demonstrates
+that the 19 cancer types organize into spatially coherent territories
+on the lattice without label supervision: Brain in the bottom-right
+corner; Kidney as a diagonal band; Liver on the left edge; Squamous
+in the upper-left; Lung and Melanoma in distinct mid-lattice
+territories. This emergent spatial coherence is a direct consequence
+of topology preservation and is information that K-means' flat
+partition cannot represent.
+
+The hit map (Figure~\ref{fig:global-views}a) reveals the
+\emph{border-attraction artifact} characteristic of rectangular
+SOMs: corner and edge nodes carry disproportionate sample density
+because they have fewer competing neighbors~\cite{Ultsch_2017}. We
+discuss this limitation in Section~\ref{sec:discussion-border}.
+
+\begin{figure}[H]
+\centering
+\begin{subfigure}{0.48\textwidth}\includegraphics[width=\linewidth]{figures/global_hit_map.pdf}\caption{Hit map (samples per node).}\end{subfigure}\hfill
+\begin{subfigure}{0.48\textwidth}\includegraphics[width=\linewidth]{figures/global_dominant_label.pdf}\caption{Dominant cancer label per node.}\end{subfigure}
+\caption{Global views of the operating-point ($20\times20$) SOM. Panel
+(a): hit map showing samples per node. Note the corner/edge brightness
+characteristic of the rectangular-SOM border-attraction artifact.
+Panel (b): the dominant cancer label at each node, demonstrating
+spatially coherent territories per cancer type.}
+\label{fig:global-views}
+\end{figure}
+
+\begin{figure}[H]
+\centering
+\includegraphics[width=0.55\textwidth]{figures/global_purity_map.pdf}
+\caption{Per-node label purity (max class count divided by total node
+hits). Dark green nodes ($\ge 0.9$) are locally homogeneous; orange
+nodes (0.3--0.5) reflect overlap among multiple cancer types.}
+\label{fig:global-purity}
+\end{figure}
+
+\subsection{Per-Cancer Case Studies}
+\label{sec:results-cases}
+
+The single-run case studies (operating SOM, seed = 42) illustrate the
+qualitatively different transcriptomic organizations on the lattice.
+We analyze four representative cancers spanning the spectrum.
+
+\subsubsection{Tight pure clusters: Brain ($n=696$)}
+\label{sec:case-brain}
+
+\begin{figure}[H]
+\centering
+\includegraphics[width=0.95\textwidth]{figures/case_brain_density_and_purity.pdf}
+\caption{Brain case study. Left: per-node density of brain samples.
+Right: purity of brain-dominant nodes. Brain concentrates almost
+entirely in the bottom-right corner with mean dominant-node purity 0.95.}
+\label{fig:case-brain}
+\end{figure}
+
+Brain samples concentrate in a small region in the bottom-right corner
+($x\in[14,19]$, $y\in[0,4]$) with 91.5\% of samples in dominant nodes
+and mean purity 0.95. Brain represents the \emph{tight pure cluster}
+class. Both methods perform comparably here (Brain row,
+Table~\ref{tab:per-cancer-tradeoff}); the SOM's spatial organization
+adds visual interpretability but does not change capture rate.
+
+\subsubsection{Gradient-like manifolds: Kidney ($n=974$)}
+\label{sec:case-kidney}
+
+\begin{figure}[H]
+\centering
+\includegraphics[width=0.95\textwidth]{figures/case_kidney_density_and_purity.pdf}
+\caption{Kidney case study. Density forms a continuous diagonal band
+rather than a single concentrated region. Dominant-node purity is
+variable (0.4--1.0) along the band, indicating internal transcriptomic
+heterogeneity.}
+\label{fig:case-kidney}
+\end{figure}
+
+Kidney samples form a continuous diagonal band of high density running
+from $(0,0)$ toward $(18,8)$, rather than collapsing into a single
+region. This \emph{gradient manifold} structure is a SOM-specific
+finding: K-means at $k=20$ flattens this continuum into a few discrete
+clusters, captures kidney samples with a higher \emph{aggregate}
+rate (0.93 vs.\ SOM's 0.74), but cannot expose the underlying
+gradient. The interpretive question---``does kidney transcriptomic
+variation lie along a continuum or split into discrete subtypes?''---
+is answerable on the SOM lattice but not in a K-means partition.
+Uterus shows similar gradient structure
+(Section~\ref{sec:case-uterus}).
+
+\subsubsection{Intrinsically dispersed: Pancreas ($n=151$)}
+\label{sec:case-pancreas}
+
+\begin{figure}[H]
+\centering
+\includegraphics[width=0.95\textwidth]{figures/case_pancreas_density_and_purity.pdf}
+\caption{Pancreas case study. Pancreas samples are scattered across
+multiple lattice regions; only 4 nodes are pancreas-dominant on the
+single-run map, capturing 16.6\% of the class.}
+\label{fig:case-pancreas}
+\end{figure}
+
+Pancreas samples scatter across multiple lattice regions; only 4
+nodes are pancreas-dominant on the single-run map (capture 16.6\%,
+mean purity 0.52). The aggregate per-cancer table
+(Table~\ref{tab:per-cancer-tradeoff}) confirms this is consistent
+across runs: SOM mean capture $0.134\pm0.097$ vs.\ K-means
+$0.000\pm0.000$. Pancreas illustrates the minority-class trade-off
+most starkly: the only way to ``see'' pancreas at all under
+unsupervised analysis of this dataset is to use a method with
+sufficient prototype budget to allocate dedicated representation.
+SOM's 400 nodes provide that budget; K-means' 20 clusters do not.
+
+\subsubsection{Mixed pattern: Uterus ($n=530$)}
+\label{sec:case-uterus}
+
+\begin{figure}[H]
+\centering
+\includegraphics[width=0.95\textwidth]{figures/case_uterus_density_and_purity.pdf}
+\caption{Uterus case study. Uterus forms a clean diagonal manifold
+from approximately $(2,3)$ to $(7,16)$ with high-density and
+high-purity nodes along the trajectory.}
+\label{fig:case-uterus}
+\end{figure}
+
+Uterus forms a diagonal manifold from $(2,3)$ to $(7,16)$ with 50\% of
+samples in 23 dominant nodes and mean purity 0.65. Like Kidney,
+Uterus has gradient organization that K-means flattens. Unlike
+Kidney, K-means and SOM produce comparable aggregate capture
+($0.51\pm0.22$ vs.\ $0.44\pm0.10$), but K-means' large standard
+deviation reflects that uterus capture varies substantially by seed
+under K-means---another instance where the per-cancer view reveals
+instability hidden in aggregate metrics.
+
+% =====================================================================
+\section{Discussion}
+\label{sec:discussion}
+% =====================================================================
+
+\subsection{The Trade-Off Made Explicit}
+\label{sec:discussion-tradeoff}
+
+The headline result of this paper is not that one method is uniformly
+better but that K-means and SOM offer different forms of stability,
+each appropriate for different engineering needs:
+
+\begin{description}
+    \item[K-means delivers \emph{aggregate} stability:] high
+    pairwise within-method NMI/ARI ($0.782 / 0.643$) and high agreement
+    with recorded labels. Its 20 centroids place themselves where
+    density is highest, which is a strength for majority and
+    moderately-sized classes (10 of 19 cancers won on effective
+    coverage, often by substantial margins). The cost is
+    representational concentration: the smallest classes (Pancreas,
+    Sarcoma, Ovary, Thymus, Testes) are absorbed inconsistently or
+    not at all, with capture-rate standard deviations of 0.27--0.34
+    across runs.
+
+    \item[SOM delivers \emph{per-class} consistency:] lower aggregate
+    NMI/ARI ($0.625 / 0.296$), but stable, low-variance representation
+    of every class including minorities. The 400-node lattice
+    allocates prototype budget more uniformly, producing
+    pancreas-dominant nodes in every run where K-means produced none,
+    and tightening run-to-run variance for the other minority classes
+    by roughly 2--3$\times$. The cost is partition fragmentation:
+    each class spans many nodes, which inflates pairwise NMI/ARI
+    disagreement under standard metrics.
+\end{description}
+
+These are not contradictory findings; they are complementary measures
+of different aspects of stability. ``Stable'' is not a single number.
+For an engineering practitioner, the appropriate question is which
+form of stability matters for the downstream task:
+
+\begin{itemize}
+    \item If the task is to assign each sample a small fixed
+    cluster label (e.g., $k=20$ classes for downstream supervised
+    fine-tuning) and the dataset is dominated by majority classes,
+    \textbf{K-means is the appropriate choice}: stable assignments,
+    fast training ($\sim$10\,s/run vs.\ $\sim$1250\,s/run), and high
+    aggregate label agreement.
+    \item If the task is exploratory analysis on an imbalanced
+    dataset where minority classes must remain visible, where
+    relationships among classes matter, or where visual inspection
+    is required for audit, \textbf{SOM is the appropriate choice}:
+    consistent minority coverage, topology-preserving visualization,
+    and per-cancer effective coverage that matches or exceeds K-means
+    on the smallest classes.
+\end{itemize}
+
+This is consistent with the algorithmic structure of each method: K-means
+optimizes within-cluster sum of squares (a density-weighted objective)
+and is therefore biased toward majority classes; SOMs distribute
+prototypes across the lattice via topology preservation and therefore
+preserve representation budget for minorities. Neither bias is wrong;
+each is appropriate in different settings. The per-cancer effective
+coverage metric we introduce
+(Section~\ref{sec:percancer-metrics}) provides a single bounded
+quantity suitable for the per-class comparison this decision requires.
+
+\subsection{Topology Preservation as an Engineering Tool}
+
+The Kidney and Uterus case studies
+(Sections~\ref{sec:case-kidney}, \ref{sec:case-uterus}) demonstrate a
+class of structure visible only under topology preservation: gradient
+manifolds where samples vary along low-dimensional continua rather
+than splitting into discrete subtypes. Flat partitions cannot
+represent this structure: K-means must split a continuum into
+disjoint clusters, losing the continuum information. From an
+engineering standpoint, this argues for SOM-style models in any
+unsupervised analysis where neighborhood relationships among groups
+are themselves informative---fault-progression analysis,
+condition-degradation tracking, and any setting where ``how close are
+classes A and B'' is a meaningful question.
+
+\subsection{The Border-Attraction Artifact}
+\label{sec:discussion-border}
+
+The hit map (Figure~\ref{fig:global-views}a) shows that corner and
+edge nodes carry disproportionate density. Edge nodes have fewer
+lattice neighbors and thus less competition for input vectors,
+causing them to absorb outliers~\cite{Ultsch_2017}. Two mitigations
+are well-established: hexagonal topology (six neighbors per interior
+node) and toroidal lattices (no edge nodes). We did not implement
+either due to compute-budget constraints; we list them in Future
+Work (Section~\ref{sec:future}). The artifact does not invalidate
+our trade-off characterization, but suggests a future hexagonal or
+toroidal SOM might tighten the per-cancer capture rates.
+
+\subsection{Honest Limitations}
+
+We list limitations explicitly because transparency strengthens the
+engineering contribution.
+
+\begin{enumerate}
+    \item \textbf{No external cohort validation.} All results are from
+    a single TCGA-derived compendium. Independent cohorts (ICGC, GEO)
+    would strengthen generalization claims. This is the most
+    important follow-up.
+    \item \textbf{No biological validation.} We do not perform
+    differential expression, pathway enrichment, or survival analysis
+    on the discovered SOM regions. Such analyses would be necessary
+    before any subtype claim could be made; we explicitly do not make
+    such claims.
+    \item \textbf{Single SOM library.} All results use MiniSom.
+    Replicating with an independent SOM implementation (e.g., SOMPY,
+    Kohonen-R) would protect against library-specific artifacts.
+    \item \textbf{Imperfect labels.} TCGA cancer-type labels are
+    themselves imperfect; some samples may be misclassified by
+    tissue-of-origin. The within-method pairwise stability metric is
+    robust to this concern as it does not depend on label trust.
+    \item \textbf{Partition-granularity asymmetry.} The SOM-vs-K-means
+    aggregate stability comparison is influenced by the granularity
+    gap (400 nodes vs.\ 20 clusters). A complementary experiment
+    clustering SOM codebooks down to 20 super-clusters would isolate
+    the topology contribution from the granularity contribution. We
+    flag this as future work; here we report aggregate numbers
+    honestly while interpreting them through per-cancer analysis.
+    \item \textbf{Computational cost.} SOM training at $\sim$21\,min
+    per replicate makes large-scale stability protocols ($>$50 seeds)
+    costly without GPU acceleration or a faster SOM implementation.
+\end{enumerate}
+
+\subsection{Generality of the Framework}
+
+Although demonstrated on cancer transcriptomics, the framework---
+standardization, grid-sweep operating-point selection, multi-seed
+pairwise stability, capture/purity/effective-coverage analysis,
+visual diagnostics---is data-domain agnostic. It applies directly to
+any high-dimensional unsupervised problem with class imbalance and
+need for interpretability: manufacturing fault clustering, network
+intrusion detection, customer-segmentation analysis on long-tailed
+behavioral data, and remote-sensing land-cover classification.
+
+% =====================================================================
+\section{Future Work}
+\label{sec:future}
+% =====================================================================
+
+The most direct extensions are: (i) \textbf{external cohort validation}
+on ICGC and GEO datasets; (ii) \textbf{hexagonal or toroidal SOM
+topologies} to mitigate border-attraction; (iii) \textbf{SOM-clustered
+20-cluster comparison} to isolate topology effects from partition-
+granularity effects in stability metrics; (iv) \textbf{graph-community
+corroboration} via $k$-NN graph + Leiden/HDBSCAN on SOM codebooks;
+and (v) \textbf{biological validation} through differential
+expression, pathway enrichment, and clinical outcome analysis.
+Within engineering scope, we plan to derive \textbf{compact gene
+panels} (20/50/100-gene signatures) via $L_1$-regularized models for
+portable subtype scoring on external cohorts.
+
+% =====================================================================
+\section{Conclusion}
+\label{sec:conclusion}
+% =====================================================================
+
+We have presented a quantified trade-off characterization between
+K-means and Self-Organizing Maps for unsupervised analysis of
+imbalanced, high-dimensional data, demonstrated on a TCGA-derived
+RNA expression compendium of $10{,}095$ samples spanning 19 cancer
+types. Our 25-seed stability protocol on both methods reveals that
+K-means achieves substantially higher within-method partition
+stability (NMI $0.782$ vs.\ $0.625$) and higher aggregate agreement
+with recorded labels, but at a cost: K-means produces zero
+pancreas-dominant clusters across all 25 runs and underrepresents
+several other minority cancers. SOM trades aggregate stability for
+representation breadth, allocating dedicated nodes to minority
+classes that K-means' coarser partition cannot accommodate. SOM's
+topology preservation additionally exposes gradient-organized
+cancers (Kidney, Uterus) invisible to flat partitions. We frame
+these findings as a methodology-level guidance: the choice between
+K-means and SOM depends on whether the engineering task prioritizes
+partition reproducibility on majority structure (K-means) or
+minority-class visibility, gradient detection, and interpretable
+visualization (SOM). The per-cancer effective coverage metric we
+introduce (capture rate $\times$ dominant-cluster purity) provides
+a single number suitable for that selection. We release the full
+pipeline, all 50 trained model artifacts, and per-run metrics; the
+framework generalizes beyond transcriptomics to any imbalanced
+high-dimensional unsupervised problem requiring stability and
+interpretability.
+
+% =====================================================================
+\section*{Author Contributions}
+
+Conceptualization: I.A.\ and H.S.; methodology: I.A.\ and H.S.;
+software: I.A.; validation: I.A.; formal analysis: I.A.\ and H.S.;
+writing---original draft: I.A.; writing---review and editing: H.S.\ and
+I.A.; visualization: I.A.; supervision: H.S. All authors have read and
+agreed to the published version of the manuscript.
+
+\section*{Data Availability}
+
+Data used in this study are available through The Cancer Genome Atlas
+(TCGA) at \url{https://portal.gdc.cancer.gov/}. Processed data,
+scripts, all 50 trained assignment vectors, and result CSVs are
+released at \todo{insert GitHub URL}.
+
+\section*{Acknowledgments}
+
+\todo{project initial funding under Subcontract No.\ 612048
+from Triad National Security, LLC, Los Alamos National Laboratory; P.I.
+Dr.\ Subhasish Mazumdar.}
+
+\section*{Conflict of Interest}
+
+The authors declare no conflict of interest.
+
+% =====================================================================
+% References
+% =====================================================================
+% Use BibTeX with the references.bib file in the same Overleaf project
+% folder. Choose a bibliography style appropriate for the journal
+% (IEEEtran is a safe default; the journal may specify another).
+\bibliographystyle{IEEEtran}
+\bibliography{references}
+
+\end{document}
